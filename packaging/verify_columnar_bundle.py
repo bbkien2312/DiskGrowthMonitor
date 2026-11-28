@@ -35,6 +35,9 @@ def main():
         for constant in code.co_consts:
             if hasattr(constant,'co_consts'):yield from code_names(constant)
     assert 'ensure_loaded' in set(code_names(pyz.extract('dgm.retention_ui')))
+    assert '_gross_parts' in set(code_names(pyz.extract('dgm.columnar_compare')))
+    assert 'sort_tree_clicked' in set(code_names(pyz.extract('dgm.main_ui')))
+    assert 'activity_hint' in set(code_names(pyz.extract('dgm.browser_ui')))
     assert (bundle/'.venv/licenses/duckdb').is_dir()
     assert not (bundle/'data').exists() and not (bundle/'logs').exists()
     with installer.open('rb') as stream:sha=hashlib.file_digest(stream,'sha256').hexdigest()
@@ -57,14 +60,29 @@ def main():
         settings=call('storage','retention-policy');assert settings['policy']['enabled'] is False and settings['history_mb']==2048
         call('storage','retention-policy','--enable','--recent','5','--days','30','--large-gb','10')
         file=fixture/'sample.bin';file.write_bytes(b'x'*11000001)
+        other=fixture/'other.bin';other.write_bytes(b'y'*22000001)
         ids=[]
         for i in range(8):
-            if i==1:file.write_bytes(b'x'*13000001)
+            if i==1:
+                file.write_bytes(b'x'*13000001);other.write_bytes(b'y'*19000001)
             row=call('scan','--root',fixture,'--engine','native','--no-mft','--strict-browsers')
             assert row['status']=='complete';ids.append(row['scan_id'])
+            if i==0:
+                baseline=call('compare',ids[0],'--baseline','--kind','file','--minimum-mb','0','--measure','logical')
+                assert all(r['increase'] is None and r['decrease'] is None and r['baseline'] for r in baseline['rows'])
+            if i==1:
+                changed=call('compare',ids[1],'--older',ids[0],'--kind','file','--minimum-mb','0','--measure','logical','--sort','increase')
+                assert changed['rows'][0]['path'].endswith('sample.bin') and changed['rows'][0]['increase']==2000000
+                shrunk=call('compare',ids[1],'--older',ids[0],'--kind','file','--minimum-mb','0','--measure','logical','--sort','decrease')
+                assert shrunk['rows'][0]['path'].endswith('other.bin') and shrunk['rows'][0]['decrease']==3000000
+                tree=call('tree','--newer',ids[1],'--older',ids[0],'--measure','logical','--sort','decrease')['rows'][0]
+                assert (tree['increase'],tree['decrease'],tree['delta'])==(2000000,3000000,-1000000)
+                assert tree['logical_activity_balance_valid'] is True
         rows=call('history');assert len(rows)==5 and {r['id'] for r in rows}==set(ids[-5:])
         reports=call('storage','reports');assert len(reports)==8
-        old=call('storage','report-show',ids[1]);assert old['older']['id']==ids[0] and old['summary']['observed_delta']==2000000
+        old=call('storage','report-show',ids[1]);assert old['older']['id']==ids[0] and old['summary']['observed_delta']==-1000000
+        gross=old['summary']['gross_changes']['logical']
+        assert (gross['increase'],gross['decrease'],gross['valid'])==(2000000,3000000,True)
         assert any(r['newer']==ids[1] and not r['detail_available'] for r in reports)
         assert old['summary']['partition_valid'] and old['newer']['sha256']
         current=call('compare',ids[-1],'--older',ids[-2],'--kind','file','--minimum-mb','0')
@@ -75,11 +93,13 @@ def main():
         assert not any((home/'data/columnar/work').iterdir())
     result={'version':__version__,'installer_sha256':sha,'fixture_only':True,'fixture_removed_after_success':True,
             'elevated_install_tested':False,'checks':[
-                'Version resources and GUI admin manifest; new review modules packaged',
+                'Version resources and GUI admin manifest; split-activity model and tree sorting packaged',
                 'Private frozen runtime; no user data bundled',
                 'Upgrade-safe disabled retention default and 2048 MB production history budget',
                 'Eight native synthetic scans with opt-in five-snapshot retention',
-                'Independent archived report preserves exact +2000000 byte comparison after both full snapshots retired',
+                'Frozen CLI baseline has no invented increase/decrease',
+                'Frozen compare/tree split +2000000 and -3000000 bytes; net -1000000 bytes and numeric sorts correct',
+                'Independent archived report preserves split activity after both full snapshots retired',
                 'Remaining full snapshots compare correctly; explicit report deletion preserves Parquet',
                 'DuckDB work released and synthetic fixtures removed']}
     (installer.parent/'frozen.json').write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')

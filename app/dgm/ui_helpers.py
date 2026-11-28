@@ -265,11 +265,30 @@ class FittedTree(QTreeWidget):
 
     def default_widths(self):
         metrics = self.fontMetrics()
-        return [metrics.horizontalAdvance('System Volume Information') + self.indentation() * 2 + 26,
+        name=metrics.horizontalAdvance('System Volume Information') + self.indentation() * 2 + 26
+        if self.columnCount()==5:
+            compact=max(75,metrics.horizontalAdvance('999 GB')+20)
+            return [name,compact,max(90,metrics.horizontalAdvance('↓ −999 GB')+20),compact,compact]
+        return [name,
                 max(105, metrics.horizontalAdvance('999.99 GiB') + 24),
                 max(125, metrics.horizontalAdvance('↓ −999.99 GiB') + 24)]
 
     def fit_columns(self, index=None, old=None, new=None):
+        if self.columnCount()==5:
+            # Keep interactive widths; never hide a numeric column on small screens.
+            self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            if self._fitting or not self.isVisible() or index is not None:return
+            self._fitting=True
+            try:
+                available=self.viewport().width();numeric=[self.columnWidth(i) for i in range(1,5)]
+                minimum=[70,85,65,65]
+                excess=max(0,sum(numeric)+150-available)
+                for i in range(4):
+                    trim=min(excess,max(0,numeric[i]-minimum[i]));numeric[i]-=trim;excess-=trim
+                    self.setColumnWidth(i+1,numeric[i])
+                self.setColumnWidth(0,max(150,available-sum(numeric)))
+            finally:self._fitting=False
+            return
         if self._fitting or self.columnCount() != 3 or not self.isVisible(): return
         self._fitting = True
         try:

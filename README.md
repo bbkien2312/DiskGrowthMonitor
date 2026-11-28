@@ -1,5 +1,13 @@
 # Disk Growth Monitor
 
+## 2.5.1 — Tách Tăng/Giảm, giữ nguyên chênh lệch ròng
+
+Cây và Chi tiết có thêm hai cột **Tăng**, **Giảm**, theo số đo đang chọn (cấp phát hoặc kích thước file). Mỗi thư mục cộng riêng phần dương/âm của từng file trong toàn nhánh; không lấy `max(± thư mục, 0)` và không cộng chồng folder. Ví dụ +12 GB và −10 GB cho Tăng 12 GB, Giảm 10 GB, chênh lệch vẫn +2 GB. Giảm hiển thị số dương để dễ xếp hạng. Sắp xếp áp dụng toàn bộ phạm vi trước phân trang; ở cây, sắp xếp các thư mục cùng cấp và giữ nhánh đang mở.
+
+Tổng dùng byte gốc và kiểm tra **Tăng − Giảm = Mới − Cũ** khi đủ số đo. Đây là biến động ghi nhận theo đường dẫn giữa hai snapshot, không phải lượng ghi/xóa thực tế trong khoảng thời gian đó hoặc Windows Used. Khác phạm vi, đổi tên hay đổi nơi quy byte hardlink vẫn cần xem lý do; số đo thiếu hiển thị `?`, mốc đầu hiển thị `—`. Tóm tắt cũ chưa có Tăng/Giảm phải bấm So sánh để tính lại từ Parquet, không đoán từ số chênh lệch ròng. CLI `compare --sort increase` / `--sort decrease` dùng cùng dữ liệu; kết quả có `gross_changes` theo từng loại số đo.
+
+Nếu mốc cũ lưu tổng thư mục lớn hơn chi tiết file đã ghi, Tăng/Giảm có dấu `≈` và tooltip ghi phần chưa phân bổ. Không ép tổng cho khớp; các mục thiếu số đo hoặc chưa đối soát được đặt cuối khi sắp xếp Tăng/Giảm. CLI `tree --sort increase` / `--sort decrease` cũng sắp xếp toàn bộ thư mục cùng cấp.
+
 ## 2.5.0 — Lưu mốc theo biến động, báo cáo JSON độc lập
 
 Vào **Lịch sử → Chính sách lưu / JSON** để xem trước, bật và áp dụng. Bản nâng cấp không tự bật xóa mốc. Giá trị mặc định: giữ 5 mốc mới nhất trong 30 ngày, cộng mốc trước/sau và đỉnh/đáy tiêu biểu của ngày biến động vượt 10 GB. Báo cáo nén giữ 365 ngày, ngân sách riêng 50 MB. Chỉ thu gọn sau khi ghi và kiểm chứng báo cáo; mốc đang được đọc và checkpoint được giữ an toàn.

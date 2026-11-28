@@ -20,6 +20,22 @@ SORT_COLUMNS = ["change", "path", "old", "new", "delta", "kind", "allocated", "c
 PAGE_SIZES = (20,50,100,200,500,1000)
 
 
+def activity_hint(row,dimension,field):
+    label='Tăng' if field=='increase' else 'Giảm'
+    if row.get('baseline'):return 'Mốc ban đầu: chưa có mốc Cũ để tính Tăng/Giảm.'
+    value=row.get(dimension+'_'+field)
+    unknown=row.get(dimension+'_activity_unknown_files')
+    note=(f'{label}: {value:,} byte.' if value is not None else
+          f'Chưa xác định đầy đủ: {unknown:,} file thiếu số đo.' if unknown else 'Chưa có số liệu tách Tăng/Giảm; bấm So sánh để tính từ hai mốc.')
+    note+=' Cộng riêng phần '+('dương' if field=='increase' else 'âm, hiển thị số dương')+' của từng đường dẫn FILE rồi gộp lên thư mục; không cộng chồng folder.'
+    note+=' Tăng − Giảm = '+('± Đĩa' if dimension=='allocated' else '± File')+' khi đủ dữ liệu. Không phải lượng ghi/xóa thực tế hoặc Windows đã dùng.'
+    if row.get('attribution_uncertain'):note+=' Có vùng khác phạm vi/chưa xác minh; không khẳng định mọi mục vắng là thêm/xóa thật.'
+    if dimension=='allocated':note+=' Đổi tên/hardlink có thể chuyển nơi quy byte cấp phát.'
+    if row.get(dimension+'_activity_balance_valid') is False:
+        note+=' ≈: chi tiết file chưa giải thích hết tổng thư mục ở mốc cũ; phần chênh chưa phân bổ '+str(row.get(dimension+'_activity_unassigned_delta'))+' byte. Giữ nguyên ±, không tự gán phần thiếu thành tăng/giảm. Đặt sau các mục đủ số đo khi sắp xếp Tăng/Giảm.'
+    return note
+
+
 class ComparisonRowDelegate(QStyledItemDelegate):
     def initStyleOption(self,option,index):
         super().initStyleOption(option,index)
@@ -45,8 +61,10 @@ class PathDelegate(ComparisonRowDelegate):pass
 
 class DetailModel(QAbstractTableModel):
     need_page = Signal(int)
-    def __init__(self):
+    def __init__(self,*,activity=False):
         super().__init__();self.batch_size=20;self.cache_limit=400;self.private=False;self.measurement='allocated'
+        self.headers=HEADERS+(['Tăng','Giảm'] if activity else [])
+        self.sort_columns=SORT_COLUMNS+(['increase','decrease'] if activity else [])
         self.path_icons=None;self.header_hints={};self.header_labels={}
         self.chunks=OrderedDict();self.anchors={0:None};self.pending=set();self.starts=[];self.lengths=[]
         self.loaded=0;self.next_cursor=None;self.total=0;self.paused=False
@@ -69,16 +87,18 @@ class DetailModel(QAbstractTableModel):
         return 0 if parent.isValid() else self.loaded
 
     def columnCount(self, parent=QModelIndex()):
-        return len(HEADERS)
+        return len(self.headers)
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if role == Qt.ItemDataRole.DisplayRole:
-            return self.header_labels.get(section,HEADERS[section]) if orientation == Qt.Orientation.Horizontal else str(section + 1)
+            return self.header_labels.get(section,self.headers[section]) if orientation == Qt.Orientation.Horizontal else str(section + 1)
         if orientation==Qt.Orientation.Horizontal and role==Qt.ItemDataRole.ToolTipRole:
             if section in self.header_hints:return self.header_hints[section]+(('\nĐang xem: '+('Cấp phát trên đĩa' if self.measurement=='allocated' else 'Kích thước file')) if section in (2,3) else '')
             if section in (2,3):return HEADERS[section]+' · '+('Chiếm trên đĩa' if self.measurement=='allocated' else 'Kích thước file')
-            return {0:'Trạng thái • xem Ký hiệu & màu',4:'Chênh lệch dung lượng logic',6:'Chênh lệch dung lượng cấp phát trên đĩa'}.get(section,HEADERS[section])
+            if section in (9,10):return ('Tăng' if section==9 else 'Giảm')+' của từng file, cộng lên toàn nhánh; '+('cấp phát trên đĩa, đối chiếu ± Đĩa' if self.measurement=='allocated' else 'kích thước file, đối chiếu ± File')+'. Sắp xếp toàn bộ phạm vi trước khi phân trang; không phải chỉ tách dấu ± của thư mục.'
+            return {0:'Trạng thái • xem Ký hiệu & màu',4:'Chênh lệch dung lượng logic',6:'Chênh lệch dung lượng cấp phát trên đĩa'}.get(section,self.headers[section])
         if orientation==Qt.Orientation.Horizontal and role==SEMANTIC_HINT_ROLE:
+            if section in (9,10):return self.headerData(section,orientation,Qt.ItemDataRole.ToolTipRole)
             if section in self.header_hints:return self.header_hints[section]
             return {0:'Trạng thái • xem Ký hiệu & màu',6:'Chênh lệch dung lượng cấp phát trên đĩa'}.get(section)
         if orientation==Qt.Orientation.Horizontal and section in (2,3):
@@ -113,6 +133,7 @@ class DetailModel(QAbstractTableModel):
             # Generic icons only: never ask Explorer/stat the real saved path.
             return self.path_icons['folder' if row.get('kind')=='folder' else 'file']
         if role==SEMANTIC_HINT_ROLE:
+            if column in (9,10):return activity_hint(row,self.measurement,'increase' if column==9 else 'decrease')
             if column==0:return status_hint(row)
             if row.get('baseline') and column in (4,6):return 'Mốc ban đầu: chưa có mốc trước để tính chênh lệch'
             if column in (4,6) and row.get('delta_basis')=='captured-totals':return row.get('reason_text') or '± là đóng góp vào hiệu tổng hai mốc ghi nhận; không phải chỉ các file trùng đường dẫn.'
@@ -120,7 +141,7 @@ class DetailModel(QAbstractTableModel):
                 return ('Mốc cũ: ' if column==2 else 'Mốc mới: ')+snapshot_cell(measured,'old' if column==2 else 'new')
         if role==Qt.ItemDataRole.AccessibleTextRole and column==0:return status_hint(row)
         if role==Qt.ItemDataRole.FontRole:
-            if column in (0,4):
+            if column in (0,4,9,10):
                 font=QFont('Segoe UI Symbol') if column==0 else QFont();font.setWeight(QFont.Weight.DemiBold)
                 if column==0:font.setPixelSize(18)
                 return font
@@ -129,6 +150,8 @@ class DetailModel(QAbstractTableModel):
             if column==1 and change=='missing':
                 font=QFont();font.setStrikeOut(True);return font
         if role==Qt.ItemDataRole.ForegroundRole:
+            if column in (9,10) and row.get(self.measurement+('_increase' if column==9 else '_decrease')):
+                return QColor('#1976c9' if column==9 else '#bf3a3a')
             if not self.private and column in (4,6):
                 delta=row.get('delta' if column==4 else 'allocated_delta')
                 if delta is not None and delta!=0:return QColor(change_color(delta))
@@ -137,9 +160,15 @@ class DetailModel(QAbstractTableModel):
             return QColor(background)
         if role==Qt.ItemDataRole.TextAlignmentRole and column==0:
             return Qt.AlignmentFlag.AlignCenter
-        if role == Qt.ItemDataRole.TextAlignmentRole and column in (2, 3, 4, 6):
+        if role == Qt.ItemDataRole.TextAlignmentRole and column in (2, 3, 4, 6, 9, 10):
             return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            if column in (9,10):
+                field='increase' if column==9 else 'decrease'
+                if role==Qt.ItemDataRole.ToolTipRole:return activity_hint(row,self.measurement,field)
+                if row.get('baseline'):return '—'
+                value=row.get(self.measurement+'_'+field)
+                return '?' if value is None else ('≈ ' if row.get(self.measurement+'_activity_balance_valid') is False else '')+size(value)
             if row.get('baseline') and column in (4,6):
                 return '—' if role==Qt.ItemDataRole.DisplayRole else 'Mốc ban đầu: chưa có mốc trước để tính chênh lệch'
             from datetime import datetime
@@ -168,7 +197,7 @@ class DetailModel(QAbstractTableModel):
         if append and rows:
             self.endInsertRows()
         elif rows:
-            self.dataChanged.emit(self.index(start,0),self.index(end-1,8))
+            self.dataChanged.emit(self.index(start,0),self.index(end-1,self.columnCount()-1))
 
 
 class DiskBrowser(QWidget):
@@ -179,6 +208,8 @@ class DiskBrowser(QWidget):
         return getattr(self.owner,'comparison_store',Comparisons)(stop,notify)
 
     def measurement_options(self):return {}
+
+    def tree_sort_options(self):return {}
 
     def tree_measurement(self):return self.measurement.currentData()
 
@@ -307,7 +338,7 @@ class DiskBrowser(QWidget):
         self.reason.setMinimumContentsLength(8);self.reason.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         if unified:sectionrow.addWidget(self.recursive)
         content.addLayout(sectionrow)
-        self.model=DetailModel(); self.model.need_page.connect(self.fetch_group)
+        self.model=DetailModel(activity=unified); self.model.need_page.connect(self.fetch_group)
         self.model.measurement=self.measurement.currentData();self.measurement.currentIndexChanged.connect(self.measurement_changed)
         self.table=QTableView();self.table.setObjectName('comparisonTable'); self.table.setModel(self.model); self.table.setAlternatingRowColors(False); self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self.table.setMinimumHeight(132)
@@ -325,8 +356,12 @@ class DiskBrowser(QWidget):
         layout.addWidget(self.splitter,1)
         widths=self.tree.default_widths();left.setMinimumWidth(sum(widths)+8);right.setMinimumWidth(430)
         self.splitter.setSizes(owner.preferences.values.get("splitter/scan-v3",[sum(widths)+8,850]))
-        owner.columns(self.tree,"tree-v3",widths); owner.columns(self.table,"details-v5",[60,270,80,80,100,64,96,148,148])
-        self.detail_columns_fitted=bool(owner.preferences.values.get('columns/details-v5'))
+        self.detail_column_key='details-gross-v1' if unified else 'details-v5'
+        owner.columns(self.tree,"tree-v3",widths); owner.columns(self.table,self.detail_column_key,[60,270,80,80,100,64,96,148,148]+([90,90] if unified else []))
+        if unified:
+            self.table.horizontalHeader().moveSection(self.table.horizontalHeader().visualIndex(9),4)
+            self.table.horizontalHeader().moveSection(self.table.horizontalHeader().visualIndex(10),5)
+        self.detail_columns_fitted=bool(owner.preferences.values.get('columns/'+self.detail_column_key))
         self.path_user_sized=self.detail_columns_fitted
         self.table.viewport().installEventFilter(self)
         self.table.horizontalHeader().sectionResized.connect(self.detail_column_resized)
@@ -462,7 +497,7 @@ class DiskBrowser(QWidget):
             cache=self.comparisons(worker.stop,worker.event.emit)
             try:
                 pair=pair_id or cache.prepare(previous,newer_id)
-                rows=cache.roots(pair,roots,**self.measurement_options())
+                rows=cache.roots(pair,roots,**self.measurement_options(),**self.tree_sort_options())
                 return pair,rows
             finally: cache.close()
         def done(value):
@@ -498,12 +533,12 @@ class DiskBrowser(QWidget):
 
     def children(self,parent,cursor,replace=False):
         data=parent.data(0,Qt.ItemDataRole.UserRole); generation=self.tree_generation
-        sort='disk_new' if self.tree_measurement()=='allocated' else 'new'
+        order=self.tree_sort_options() or {'sort':'disk_new' if self.tree_measurement()=='allocated' else 'new'}
         def fetch(worker):
             cache=self.comparisons(worker.stop)
             try:
                 pair=data['pair']
-                return cache.page(pair,root=data["path"],recursive=False,folders_only=True,limit=20,cursor=cursor,sort=sort,**self.measurement_options())
+                return cache.page(pair,root=data["path"],recursive=False,folders_only=True,limit=20,cursor=cursor,**order,**self.measurement_options())
             finally:cache.close()
         def done(page):
             if generation!=self.tree_generation:return
@@ -527,7 +562,7 @@ class DiskBrowser(QWidget):
     def section_changed(self,*_):
         self.auto_baseline=False
         self.model.private=self.sections.currentIndex()==1
-        self.model.headerDataChanged.emit(Qt.Orientation.Horizontal,0,len(HEADERS)-1)
+        self.model.headerDataChanged.emit(Qt.Orientation.Horizontal,0,self.model.columnCount()-1)
         self.presence.blockSignals(True);self.presence.setCurrentIndex(0);self.presence.blockSignals(False)
         self.reload()
 
@@ -545,7 +580,7 @@ class DiskBrowser(QWidget):
         count=self.page_size.currentData();self.load_button.setText(f'Tải thêm {count} mục')
         sort=self.query_options.get('sort',self.sort);direction=self.query_options.get('direction',self.direction)
         arrow='↑' if direction=='asc' else '↓'
-        label=self.model.headerData(SORT_COLUMNS.index({'disk_old':'old','disk_new':'new'}.get(sort,sort)),Qt.Orientation.Horizontal)
+        label=self.model.headerData(self.model.sort_columns.index({'disk_old':'old','disk_new':'new'}.get(sort,sort)),Qt.Orientation.Horizontal)
         if sort=='delta' and getattr(self,'ids',(1,))[0] is None:label='Mới (mốc đầu)'
         self.page_label.setText(f'Đã mở {self.model.loaded:,}/{self.model.total:,} mục • {label} {arrow} • cache RAM ≤ {self.model.cache_limit:,} dòng')
         root=self.query_options.get('root',self.root)
@@ -702,7 +737,7 @@ class DiskBrowser(QWidget):
     def measurement_changed(self,*_):
         mode=self.measurement.currentData();self.model.measurement=mode
         self.owner.preferences.set('measurement/mode',mode)
-        self.model.headerDataChanged.emit(Qt.Orientation.Horizontal,0,len(HEADERS)-1)
+        self.model.headerDataChanged.emit(Qt.Orientation.Horizontal,0,self.model.columnCount()-1)
         self.tree.headerItem().setToolTip(1,'Chiếm trên đĩa' if mode=='allocated' else 'Kích thước file theo đường dẫn')
         if getattr(self,'current_summary',None):self.render_metrics(self.current_summary)
         if self.tree_ids:self.refresh_tree(*self.tree_ids)
@@ -823,7 +858,7 @@ class DiskBrowser(QWidget):
         self.owner.status.setText("Đã yêu cầu dừng tải; giữ metadata và các dòng đã tải. Bấm So sánh để tải lại.")
 
     def sort_clicked(self,column):
-        key=SORT_COLUMNS[column]
+        key=self.model.sort_columns[column]
         self.direction=('asc' if self.direction=='desc' else 'desc') if self.sort==key else ('asc' if key in ('path','kind','change') else 'desc')
         self.sort=key
         self.table.horizontalHeader().setSortIndicator(column,Qt.SortOrder.AscendingOrder if self.direction=="asc" else Qt.SortOrder.DescendingOrder);self.reload(preserve_count=True)
@@ -834,13 +869,13 @@ class DiskBrowser(QWidget):
 
     def fit_detail_columns(self):
         # Measure at most the bounded in-memory page, never all saved paths.
-        widths=[60,270,76,76,94,64,96,148,148];fm=self.table.fontMetrics()
+        widths=[60,270,76,76,94,64,96,148,148]+([90,90] if self.model.columnCount()>9 else []);fm=self.table.fontMetrics()
         self.fitting_columns=True
         try:
             self.table.setColumnWidth(0,60)
-            for column in (2,3,4,5,6,7,8):
+            for column in range(2,self.model.columnCount()):
                 measured=max((fm.horizontalAdvance(str(self.model.data(self.model.index(i,column))))+20 for i in range(min(20,self.model.loaded))),default=0)
-                widths[column]=max(fm.horizontalAdvance(HEADERS[column])+28,min(measured,220 if column==0 else 160 if column in (7,8) else 120),widths[column])
+                widths[column]=max(fm.horizontalAdvance(self.model.headers[column])+28,min(measured,160 if column in (7,8) else 120),widths[column])
                 self.table.setColumnWidth(column,widths[column])
             self.detail_columns_fitted=True
         finally:self.fitting_columns=False
@@ -853,7 +888,7 @@ class DiskBrowser(QWidget):
         if watched is self.table.viewport() and event.type()==QEvent.Type.Resize and not self.path_user_sized:
             self.fitting_columns=True
             try:
-                fixed=sum(self.table.columnWidth(i) for i in (0,2,3,4,5,6))
+                fixed=sum(self.table.columnWidth(i) for i in (0,2,3,4,5,6,9,10) if i<self.model.columnCount())
                 self.table.setColumnWidth(1,max(180,min(340,self.table.viewport().width()-fixed-5)))
             finally:self.fitting_columns=False
         return super().eventFilter(watched,event)

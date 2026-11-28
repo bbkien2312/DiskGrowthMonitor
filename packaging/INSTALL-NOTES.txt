@@ -1,4 +1,4 @@
-Disk Growth Monitor 2.5.0 - Parquet + DuckDB - Windows x64
+Disk Growth Monitor 2.5.1 - Parquet + DuckDB - Windows x64
 
 Private Python/Qt runtime is bundled under .venv.
 New snapshots use checksummed ZSTD Parquet metadata; file contents are never backed up.
@@ -27,6 +27,13 @@ The detail header shows both snapshot IDs, capture times and measured totals.
 The Summary tab ranks up to 10 folders each for growth, shrinkage, additions and
 missing records, across the entire pair. It loads on demand from the open session.
 The GUI shows GB/MB and one signed change value; calculations still use raw bytes.
+Separate Increase and Decrease columns in Details and the tree split each file's
+positive/negative contribution before aggregating the entire folder branch.
+The signed total remains unchanged. Sort applies to the whole selected scope
+or sibling folders before paging, not only already-loaded rows. Missing values
+are not zero; legacy folder/detail residuals are marked approximate and sorted
+after exact activity values. These are recorded path changes, not physical I/O
+or Windows Used. Existing Parquet snapshots need no format conversion.
 App Move previews and relocates selected private data or confirmed portable
 folders between local NTFS volumes. It verifies copies before making junctions,
 keeps the old data, and requires separate approval for old-copy cleanup.

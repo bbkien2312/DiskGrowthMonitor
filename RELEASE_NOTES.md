@@ -1,3 +1,11 @@
+# Disk Growth Monitor 2.5.1 — Parquet + DuckDB — 28/11/2026
+
+- Thêm hai cột Tăng/Giảm ở Chi tiết và cây, có màu và tooltip; giữ nguyên chênh lệch ròng.
+- Cộng phần dương/âm của từng file trước khi tổng hợp thư mục, không cộng chồng folder. Kiểm tra Tăng − Giảm bằng hiệu tổng byte gốc.
+- Sắp xếp toàn bộ phạm vi/các thư mục cùng cấp trước phân trang, giữ nhánh đang mở. CLI compare/tree dùng cùng số liệu.
+- Giữ số đo thiếu và mốc đầu là chưa xác định; mốc cũ thiếu chi tiết có dấu ≈ và phần chưa phân bổ rõ ràng, không ép tổng, xếp sau mục chính xác.
+- Tóm tắt JSON độc lập giữ thêm Tăng/Giảm cho các báo cáo mới; không thay đổi định dạng Parquet hoặc tự sửa lịch sử cũ.
+
 # Disk Growth Monitor 2.5.0 — Parquet + DuckDB — 28/11/2026
 
 - Báo cáo JSON độc lập và chính sách lưu 5 mốc / 30 ngày / biến động trên 10 GB có duyệt.

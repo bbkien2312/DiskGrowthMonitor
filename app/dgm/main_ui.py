@@ -4,10 +4,11 @@ from __future__ import annotations
 import json
 import time
 from PySide6.QtCore import QTimer,Qt,QSignalBlocker
+from PySide6.QtGui import QColor,QFont
 from PySide6.QtWidgets import QLabel,QHBoxLayout,QMessageBox
 
 from .gui import Window as FeatureWindow
-from .browser_ui import DiskBrowser
+from .browser_ui import DiskBrowser,activity_hint
 from .comparison_summary_ui import ComparisonSummaryPanel
 from .history_ui import HistoryPanel
 from .task_ui import TaskPanel
@@ -29,7 +30,22 @@ class ColumnarBrowser(DiskBrowser):
     def __init__(self,owner):
         self._measurement_pair=None;self._forced_measurement=False;self.unified=True
         self._milestones=[];self._follow_latest=True
+        column=owner.preferences.values.get('tree/gross-sort-column',1)
+        self._tree_sort_column=column if type(column) is int and 0<=column<5 else 1
+        direction=owner.preferences.values.get('tree/gross-sort-direction','desc')
+        self._tree_sort_direction=direction if direction in ('asc','desc') else 'desc'
+        self._tree_restore_expanded=set();self._sorting_tree=False
         super().__init__(owner)
+        self.tree.setColumnCount(5);self.tree.setHeaderLabels(['Thư mục','Mới','±','Tăng','Giảm'])
+        owner.column_specs.pop('tree-v3',None)
+        owner.columns(self.tree,'tree-gross-v1',self.tree.default_widths())
+        self.tree.header().setSortIndicatorShown(True)
+        self.tree.header().setSortIndicator(self._tree_sort_column,Qt.SortOrder.AscendingOrder if self._tree_sort_direction=='asc' else Qt.SortOrder.DescendingOrder)
+        self.tree.header().sectionClicked.connect(self.sort_tree_clicked)
+        for column in (3,4):
+            self.tree.headerItem().setToolTip(column,('Tăng' if column==3 else 'Giảm')+
+                ': cộng riêng chênh từng file trong toàn nhánh, không chỉ tách dấu ±. '
+                'Bấm để sắp xếp toàn bộ thư mục cùng cấp trước khi tải từng trang; không đổi cặp hoặc bộ lọc Chi tiết.')
         self.summary_panel=ComparisonSummaryPanel();self.result_stack.addWidget(self.summary_panel)
         self._summary_worker=None;self._summary_cache=None;self.current_summary=None
         self.result_tabs.currentChanged.connect(self.show_result_tab)
@@ -107,6 +123,10 @@ class ColumnarBrowser(DiskBrowser):
                      f"{count('grown'):,} tăng · {count('shrunk'):,} giảm · {count('new'):,} thêm · {count('missing'):,} mất"
                      f" · {count('not_scanned','unknown','partial'):,} không quét/chưa rõ.")
             details+='\n'+('  |  '.join(disk_lines) if disk_lines else 'Chưa có số đo Windows đủ để tính ± Ổ.')
+            gross=summary.get('gross_changes',{}).get(mode,{})
+            if gross:
+                from .presentation import size
+                details+='\nTăng ghi nhận '+size(gross.get('increase'))+' · Giảm ghi nhận '+size(gross.get('decrease'))+' · Tăng − Giảm = ± khi đủ số đo.'
             if summary.get('scope_compatible') is False:details+='\nKhác phạm vi quét: ± ghi nhận có thể gồm phần chỉ được quét ở một mốc.'
         self.summary_panel.overview.setText(details);self.summary_panel.overview.show()
         if baseline or not self.pair_id:
@@ -150,7 +170,7 @@ class ColumnarBrowser(DiskBrowser):
         self.measurement.setCurrentIndex(self.measurement.findData(policy['measurement']))
         self.measurement.blockSignals(False)
         self.model.measurement=policy['measurement']
-        self.model.headerDataChanged.emit(Qt.Orientation.Horizontal,0,8)
+        self.model.headerDataChanged.emit(Qt.Orientation.Horizontal,0,self.model.columnCount()-1)
         self.measurement_policy=policy
         self.show_measurement_notice()
 
@@ -181,7 +201,30 @@ class ColumnarBrowser(DiskBrowser):
 
     def measurement_options(self):return {'measure':self.tree_measurement()}
 
+    def tree_sort_options(self):
+        keys=('path','new','allocated_delta' if self.tree_measurement()=='allocated' else 'logical_delta','increase','decrease')
+        return {'sort':keys[self._tree_sort_column],'direction':self._tree_sort_direction}
+
+    def sort_tree_clicked(self,column):
+        if not 0<=column<5:return
+        self._tree_sort_direction=('asc' if self._tree_sort_direction=='desc' else 'desc') if column==self._tree_sort_column else ('asc' if column==0 else 'desc')
+        self._tree_sort_column=column
+        self.owner.preferences.set('tree/gross-sort-column',column)
+        self.owner.preferences.set('tree/gross-sort-direction',self._tree_sort_direction)
+        self.tree.header().setSortIndicator(column,Qt.SortOrder.AscendingOrder if self._tree_sort_direction=='asc' else Qt.SortOrder.DescendingOrder)
+        expanded=set();stack=[self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        while stack:
+            item=stack.pop();data=item.data(0,Qt.ItemDataRole.UserRole)
+            if item.isExpanded() and data and data.get('path'):expanded.add(data['path'])
+            stack.extend(item.child(i) for i in range(item.childCount()))
+        self._tree_restore_expanded=expanded
+        if self.tree_ids:
+            self._sorting_tree=True
+            try:self.refresh_tree(*self.tree_ids,pair_id=self.tree_pair)
+            finally:self._sorting_tree=False
+
     def refresh_tree(self,previous,newer_id,pair_id=None):
+        if not self._sorting_tree:self._tree_restore_expanded=set()
         requested=self.measurement.currentData()
         policy=choose_measure(self.owner.repo.get(newer_id),self.owner.repo.get(previous) if previous else None,
                               requested if self._forced_measurement or requested=='logical' else 'auto')
@@ -255,6 +298,18 @@ class ColumnarBrowser(DiskBrowser):
             '\nGồm mọi file ghi nhận trong nhánh; không cộng folder thêm lần nữa.')
         item.setToolTip(2,'± = tổng nhánh Mới − Cũ, gồm cả file chỉ có ở một mốc.\n'+exact(difference)+'\n'+
             ('Có phần chưa xác minh nguyên nhân; không khẳng định mọi mục vắng là đã xóa.' if row.get('attribution_uncertain') else 'Tính theo byte gốc, không theo các số đã làm tròn.'))
+        dimension='allocated' if disk else 'logical'
+        from .presentation import size
+        for column,field,color in ((3,'increase','#1976c9'),(4,'decrease','#bf3a3a')):
+            amount=row.get(dimension+'_'+field)
+            item.setText(column,'—' if row.get('baseline') else '?' if amount is None else
+                ('≈ ' if row.get(dimension+'_activity_balance_valid') is False else '')+size(amount))
+            item.setTextAlignment(column,Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
+            item.setToolTip(column,activity_hint(row,dimension,field))
+            item.setBackground(column,item.background(1))
+            item.setForeground(column,QColor(color) if amount else item.foreground(1))
+            font=QFont(item.font(column));font.setWeight(QFont.Weight.DemiBold);item.setFont(column,font)
+        if row['path'] in self._tree_restore_expanded:item.setExpanded(True)
 
     def units_changed(self):
         self.owner.preferences.set('units/columnar-binary',self.units.currentData())
@@ -313,11 +368,17 @@ class ColumnarBrowser(DiskBrowser):
                 totals_tips.append(local_time(milestone['started'])+' · '+exact(value))
             else:captions.append('Mốc ban đầu')
         delta=summary.get('observed_disk_delta' if mode=='allocated' else 'observed_delta')
+        gross=summary.get('gross_changes',{}).get(mode,{})
+        gross_size=lambda field:'?' if gross.get(field) is None else precise_size(gross[field])
+        gross_note=('↑ Tăng '+gross_size('increase')+' · ↓ Giảm '+gross_size('decrease')) if gross else 'Chưa tách Tăng/Giảm · bấm So sánh'
         self.metrics[2].set_single('± GHI NHẬN','—' if baseline else self.delta_text(delta),
-            'Mốc ban đầu' if baseline else 'Theo byte gốc · không trừ số đã rút gọn')
+            'Mốc ban đầu' if baseline else gross_note)
         self.metrics[2].value.setStyleSheet('color:'+gui_change_color(delta)+';')
         self.metrics[2].setToolTip('Hiệu tổng số đo hai snapshot, gồm cả đường dẫn chỉ Cũ/Mới.\n'
-            'Không khẳng định mọi mục vắng là đã xóa. Phần đủ bằng chứng được ghi riêng trong Đối soát.\nByte gốc: '+str(delta))
+            'Không khẳng định mọi mục vắng là đã xóa. Phần đủ bằng chứng được ghi riêng trong Đối soát.\nByte gốc: '+str(delta)+
+            '\nTăng: '+str(gross.get('increase'))+' byte · Giảm: '+str(gross.get('decrease'))+' byte.'+
+            '\nTăng − Giảm = chênh lệch ròng, chỉ cộng đóng góp file. Thiếu số đo không được coi là 0.'+
+            '\nTheo đường dẫn ghi nhận, không phải lượng ghi/xóa thực tế; hardlink/đổi tên có thể chuyển nơi quy byte.')
         counts=summary.get('counts',[])
         files=sum(r['count'] for r in counts if r['kind']=='file');folders=sum(r['count'] for r in counts if r['kind']=='folder')
         self.metrics[3].set_single('PHẠM VI',f'{files:,} file · {folders:,} TM','Hai mốc · gồm cả mục chỉ một phía')
@@ -359,6 +420,7 @@ class ColumnarBrowser(DiskBrowser):
             'Hiệu tổng file':summary.get('observed_disk_delta'),
             'Đủ bằng chứng':summary.get('verified_allocated_delta'),
             'Kiểm tra cân bằng':summary.get('balance_checks'),
+            'Tăng/Giảm riêng theo byte gốc':summary.get('gross_changes'),
             'Cần tính lại chi tiết':summary.get('needs_recompare')},'Đối soát byte gốc — không quét lại ổ')
 
     def cache_cleared(self):

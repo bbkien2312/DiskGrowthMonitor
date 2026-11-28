@@ -446,15 +446,17 @@ def overview(newer: int, older: Optional[int] = None,common:bool=typer.Option(Fa
 
 
 @app.command("tree")
-def tree(profile: str = "daily", root: Optional[str] = None, cursor: Optional[str] = None,newer:Optional[int]=None,older:Optional[int]=None,limit:int=100,measure:str='auto'):
+def tree(profile: str = "daily", root: Optional[str] = None, cursor: Optional[str] = None,newer:Optional[int]=None,older:Optional[int]=None,limit:int=100,measure:str='auto',
+         sort:Optional[str]=typer.Option(None,help='Cột sắp xếp toàn bộ thư mục cùng cấp: path / new / delta / increase / decrease'),
+         direction:Optional[str]=typer.Option(None,help='asc / desc; mặc định theo cột')):
     if core.enabled():
         rows=core.history(profile)
         ident=newer if newer is not None else (rows[0]['id'] if rows else None)
         if ident is None:raise ValueError('Chưa có mốc Parquet của cấu hình này; nhập lịch sử cũ trước nếu cần')
         with core.query(ident,older) as query:
-            output(query.page(root=root,recursive=False,folders_only=True,sort='new',limit=limit,cursor=cursor,measure=measure)
-                   if root else query.tree(limit=limit,measure=measure))
+            output(query.tree(root=root,limit=limit,cursor=cursor,measure=measure,sort=sort,direction=direction))
         return
+    if sort is not None or direction is not None:raise typer.BadParameter('Sắp xếp cây qua CLI cần lõi Parquet + DuckDB.')
     from .store import Store
     from .comparison import Comparisons
     store=Store(readonly=True)

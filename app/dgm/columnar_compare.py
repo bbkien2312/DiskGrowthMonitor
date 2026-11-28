@@ -24,6 +24,12 @@ SORTS = {'path': 'r.path_key', 'kind': 'r.kind', 'old': 'r.before', 'new': 'r.af
          'allocated_new': 'r.allocated_after', 'allocated_delta': 'r.allocated_delta',
          'change': 'r.change', 'presence': 'r.presence'}
 SORTS.update(logical_old='r.logical_before', logical_new='r.logical_after', logical_delta='r.logical_delta')
+for _prefix,_net in (('', 'delta'),('logical_','logical_delta'),('allocated_','allocated_delta')):
+    for _field in ('increase','decrease'):
+        # An old folder total may include files its saved detail never recorded.
+        # Do not rank a partial number as an exact top/bottom result.
+        SORTS[_prefix+_field]=(f'CASE WHEN r.{_prefix}increase-r.{_prefix}decrease=r.{_net} '
+                               f'THEN r.{_prefix}{_field} ELSE NULL END')
 SORTS.update(created='CASE WHEN r.new_row IS NOT NULL THEN r.new_created ELSE r.old_created END',
              modified='CASE WHEN r.new_row IS NOT NULL THEN r.new_modified ELSE r.old_modified END')
 
@@ -207,8 +213,20 @@ class Comparison:
                                    'allocated_before IS NOT NULL AND allocated_after IS NOT NULL AND allocated_before<>allocated_after'))
         session.progress(65, 'Tổng hợp chênh lệch file về cây thư mục một lượt', stage='folders')
         self._folder_parts(stop)
+        self._gross_parts(stop)
         folder_delta = 'NULL' if self.old is None else 'f.logical_delta'
         folder_disk = 'NULL' if self.old is None else 'f.disk_delta'
+        gross_columns=[]
+        for dimension in ('logical','allocated'):
+            contribution=self._file_delta(dimension)
+            for name,expression in (('increase',f'greatest({contribution},0)'),
+                                    ('decrease',f'greatest(-({contribution}),0)')):
+                # DuckDB greatest(NULL,0) is 0: explicitly preserve unknowns.
+                gross_columns.append(f'''CASE WHEN {baseline} THEN NULL
+                    WHEN c.is_folder THEN CASE WHEN g.{dimension}_unknown_files=0 THEN g.{dimension}_{name}_known END
+                    WHEN ({contribution}) IS NULL THEN NULL ELSE {expression} END {dimension}_{name}''')
+            gross_columns.append(f'''CASE WHEN c.is_folder THEN g.{dimension}_unknown_files
+                ELSE (({contribution}) IS NULL)::BIGINT END {dimension}_activity_unknown_files''')
         db.execute(f'''CREATE TEMP VIEW result AS SELECT c.* EXCLUDE(delta,allocated_delta,change),
             CASE WHEN c.is_folder AND f.path_key IS NOT NULL AND c.reason IN ('','metadata') THEN {folder_delta} ELSE c.delta END delta,
             CASE WHEN c.is_folder AND f.path_key IS NOT NULL AND c.reason IN ('','metadata') THEN {folder_disk} ELSE c.allocated_delta END allocated_delta,
@@ -217,8 +235,10 @@ class Comparison:
                      WHEN f.logical_delta>0 THEN 'grown' WHEN f.logical_delta<0 THEN 'shrunk'
                      WHEN c.change='modified' THEN 'modified' ELSE 'same' END ELSE c.change END change,
             coalesce(f.unknown_files,0) unknown_files,coalesce(f.unknown_disk_files,0) unknown_disk_files,
-            f.common_before,f.common_after,f.private_before,f.private_after
-            FROM comparison c LEFT JOIN folder_parts f ON (CASE WHEN c.is_folder THEN c.path_key END)=f.path_key''')
+            f.common_before,f.common_after,f.private_before,f.private_after,
+            {','.join(gross_columns)}
+            FROM comparison c LEFT JOIN folder_parts f ON (CASE WHEN c.is_folder THEN c.path_key END)=f.path_key
+            LEFT JOIN folder_activity g ON (CASE WHEN c.is_folder THEN c.path_key END)=g.path_key''')
         # Display the difference of captured totals, not just the subset whose
         # addition/deletion is independently proven. Preserve that evidence in
         # separate fields: absence in an incomplete export is NOT a proven deletion.
@@ -242,8 +262,10 @@ class Comparison:
         # Keep source bytes untouched; the selected view, filters and ORDER BY
         # must all use the same dimension before LIMIT is applied.
         db.execute('''CREATE TEMP VIEW logical_result AS SELECT r.*,
+            r.logical_increase increase,r.logical_decrease decrease,
             r.before logical_before,r.after logical_after,r.delta logical_delta,r.change logical_change FROM display_result r''')
         db.execute('''CREATE TEMP VIEW allocated_result AS SELECT r.* EXCLUDE(before,after,delta,change),
+            r.allocated_increase increase,r.allocated_decrease decrease,
             r.before logical_before,r.after logical_after,r.delta logical_delta,r.change logical_change,
             r.allocated_before AS "before",r.allocated_after AS "after",r.allocated_delta AS delta,
             CASE WHEN r.change IN ('first_scan','not_scanned','unknown','replaced','new','missing') THEN r.change
@@ -264,6 +286,7 @@ class Comparison:
             private_before BIGINT,private_after BIGINT,logical_delta BIGINT,disk_delta BIGINT,
             unknown_files BIGINT,unknown_disk_files BIGINT)''')
         folders = [r[0] for r in db.execute('SELECT path_key FROM comparison WHERE is_folder GROUP BY path_key HAVING COUNT(*)=1').fetchall()]
+        self._folder_keys=folders
         self.session.progress(66, f'Đã lấy {len(folders):,} khóa thư mục; cộng file theo cha', stage='folders')
         if not folders:
             self.measured = {'common': [0, 0, 0, 0], 'private': [0, 0, 0, 0]}
@@ -312,6 +335,43 @@ class Comparison:
                 batch.clear()
         if batch:
             insert_records(db, 'folder_parts', structure, batch)
+
+    def _file_delta(self,dimension):
+        """Observed FILE debit/credit only; folder totals must never be added again."""
+        if self.old is None:return 'NULL::BIGINT'
+        before,after=('"before"','"after"') if dimension=='logical' else ('allocated_before','allocated_after')
+        return f'''CASE WHEN (c.old_kind='file' AND c.{before} IS NULL)
+            OR (c.new_kind='file' AND c.{after} IS NULL) THEN NULL
+            ELSE (CASE WHEN c.new_kind='file' THEN c.{after} ELSE 0 END)
+                -(CASE WHEN c.old_kind='file' THEN c.{before} ELSE 0 END) END'''
+
+    def _gross_parts(self,stop):
+        """Split per-file changes BEFORE rolling up: +12/-10 must not become +2/0."""
+        db=self.session.db
+        db.execute(f'''CREATE TEMP VIEW file_contributions AS SELECT c.item_id,c.path_key,c.is_folder,c.old_row,c.new_row,
+            {self._file_delta('logical')} logical_change,{self._file_delta('allocated')} allocated_change
+            FROM comparison c WHERE c.old_kind='file' OR c.new_kind='file' ''')
+        names=[f'{dimension}_{field}' for dimension in ('logical','allocated')
+               for field in ('increase_known','decrease_known','unknown_files')]
+        db.execute('CREATE TEMP TABLE folder_activity(path_key VARCHAR,'+','.join(name+' BIGINT' for name in names)+')')
+        sums=[]
+        for dimension in ('logical','allocated'):
+            column=dimension+'_change'
+            sums.extend((f'coalesce(SUM(CASE WHEN {column}>0 THEN {column} ELSE 0 END),0)',
+                         f'coalesce(SUM(CASE WHEN {column}<0 THEN -{column} ELSE 0 END),0)',
+                         f'COUNT(*) FILTER(WHERE {column} IS NULL)'))
+        rows=db.execute(f'''SELECT CASE WHEN c.is_folder THEN c.path_key ELSE coalesce(n.parent_key,o.parent_key) END parent,
+            {','.join(sums)} FROM file_contributions c
+            LEFT JOIN old_source o ON o.row_id=c.old_row LEFT JOIN new_source n ON n.row_id=c.new_row GROUP BY 1''').fetchall()
+        direct={r[0]:list(r[1:]) for r in rows}
+        totals=rollup_values(self._folder_keys,direct,stop=stop,width=6)
+        structure='STRUCT(path_key VARCHAR,'+','.join(name+' BIGINT' for name in names)+')[]'
+        batch=[]
+        for key,values in totals.items():
+            batch.append(dict(zip(('path_key',*names),(key,*values))))
+            if len(batch)>=10000:
+                insert_records(db,'folder_activity',structure,batch);batch.clear()
+        if batch:insert_records(db,'folder_activity',structure,batch)
 
     def _overview(self):
         db = self.session.db
@@ -374,6 +434,22 @@ class Comparison:
             result['balance_checks'][dimension]={'snapshot_delta':expected,'file_contributions':summed if expected is not None else None,'valid':valid}
             if valid is False:raise ValueError('Chênh lệch file không khớp tổng hai mốc; không hiển thị số sai')
         result['accounting_valid']=None if any(r['valid'] is None for r in result['balance_checks'].values()) else all(r['valid'] for r in result['balance_checks'].values())
+        result['gross_version']=1
+        result['gross_changes']={}
+        for dimension in ('logical','allocated'):
+            column=dimension+'_change'
+            increase,decrease,unknown=db.execute(f'''SELECT
+                coalesce(SUM(CASE WHEN {column}>0 THEN {column} ELSE 0 END),0),
+                coalesce(SUM(CASE WHEN {column}<0 THEN -{column} ELSE 0 END),0),
+                COUNT(*) FILTER(WHERE {column} IS NULL) FROM file_contributions''').fetchone()
+            known=bool(self.old is not None and unknown==0)
+            expected=changes[dimension]
+            valid=(increase-decrease==expected) if known and expected is not None else None
+            if valid is False:raise ValueError('Tổng Tăng − Giảm không khớp hiệu hai mốc; không hiển thị số sai')
+            result['gross_changes'][dimension]={'increase':increase if known else None,'decrease':decrease if known else None,
+                'increase_known':increase if self.old else None,'decrease_known':decrease if self.old else None,
+                'unknown_files':unknown if self.old else None,'valid':valid,
+                'note':'Cộng chênh từng đường dẫn file trước khi gộp thư mục; không phải lượng ghi/xóa thực tế hay ± Windows đã dùng.'}
         result['disk_changes']=disk_changes(result.get('disks_old'),result.get('disks_new'),self.old,self.new)
         return result
 
@@ -473,6 +549,11 @@ class Comparison:
                 row['source_old'] = self.old['id'] if self.old else None
                 row['measurement'] = measure
                 row['delta_basis']='captured-totals'
+                for dimension,net in (('logical',row['logical_delta']),('allocated',row['allocated_delta'])):
+                    inc,dec=row[dimension+'_increase'],row[dimension+'_decrease']
+                    valid=None if inc is None or dec is None or net is None else inc-dec==net
+                    row[dimension+'_activity_balance_valid']=valid
+                    row[dimension+'_activity_unassigned_delta']=net-(inc-dec) if valid is False else None
                 row['attribution_uncertain']=bool(row.get('reason') or (row['is_folder'] and row['unknown_files']))
                 row['partial_delta'] = bool(row['is_folder'] and row['unknown_disk_files' if measure == 'allocated' else 'unknown_files'])
                 if row['reason'] and row['presence']!='both':
@@ -541,13 +622,13 @@ class Comparison:
             groups[row['bucket']].append(row)
         return groups
 
-    def tree(self, root=None, *, limit=100, cursor=None, measure='allocated', stop=None):
+    def tree(self, root=None, *, limit=100, cursor=None, measure='allocated', sort=None, direction=None, stop=None):
         if root is not None:
-            return self.page(root=root, recursive=False, folders_only=True, sort='new',
+            return self.page(root=root, recursive=False, folders_only=True, sort=sort or 'new',direction=direction or 'desc',
                              limit=limit, cursor=cursor, measure=measure, stop=stop)
         # A tree root is a captured scope root, not an extra copy of every folder.
         keys = self._scope_root_keys()
-        result = self.page(folders_only=True, sort='path', direction='asc', limit=1000, root_keys=sorted(keys), measure=measure, stop=stop)
+        result = self.page(folders_only=True, sort=sort or 'path', direction=direction or ('asc' if sort is None else 'desc'), limit=1000, root_keys=sorted(keys), measure=measure, stop=stop)
         result['cursor'] = None
         result['total'] = len(result['rows'])
         return result

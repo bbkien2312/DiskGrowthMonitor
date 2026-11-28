@@ -21,6 +21,11 @@ def report_dialog(parent,report):
            'Khoảng cách hai mốc':str(round((report.get('interval_seconds') or 0)/3600))+' giờ',
            'Đánh giá':{'known':'Đủ số đo đánh giá','partial':'Thiếu số đo tăng + giảm','unknown':'Chưa đủ bằng chứng',
                        'baseline':'Mốc đầu kỳ'}.get(report.get('assessment'),report.get('assessment')),'Lưu ý':report['note']}
+    for dimension,title in (('logical','kích thước file'),('allocated','cấp phát file')):
+        gross=s.get('gross_changes',{}).get(dimension)
+        if gross:
+            facts['Tăng '+title+' ghi nhận']=size(gross.get('increase'))
+            facts['Giảm '+title+' ghi nhận']=size(gross.get('decrease'))
     from .report import STATES
     counts=[({'file':'File','folder':'Thư mục','link':'Liên kết'}.get(r['kind'],r['kind']),
              STATES.get(r['change'],r['change']),{'both':'Cả hai','old':'Chỉ cũ','new':'Chỉ mới'}.get(r['presence'],r['presence']),r['count']) for r in s.get('counts',[])]

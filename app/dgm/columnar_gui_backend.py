@@ -183,9 +183,9 @@ class Handle:
             started=time.perf_counter()
             result=query.page(measure=measure,stop=self.stop,**options)
             return dict(result,rows=[detail_row(row,pair) for row in result['rows']],query_seconds=time.perf_counter()-started)
-    def roots(self,pair,roots,measure='allocated'):
+    def roots(self,pair,roots,measure='allocated',sort=None,direction=None):
         with self.pool.operation(self.stop):
-            return [detail_row(r,pair) for r in self._query(pair).tree(measure=measure,stop=self.stop)['rows']]
+            return [detail_row(r,pair) for r in self._query(pair).tree(measure=measure,sort=sort,direction=direction,stop=self.stop)['rows']]
     def history(self):return self.pool.history()
     def _remove(self,test):
         with self.pool.operation(self.stop):
