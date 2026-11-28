@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import logging
+import json
 import re
 import shutil
 import threading
@@ -207,15 +208,51 @@ class Jobs:
         value['updated'] = utc_now()
         atomic_json(self.directory(value['id']) / 'job.json', value)
 
+    def prune_journals(self,*,exclude=None,keep=100):
+        """Bound dead terminal journals only; checkpoints/running/unrecognized files stay."""
+        from datetime import datetime,timedelta,timezone
+        cutoff=datetime.now(timezone.utc)-timedelta(days=7)
+        removed=0;rollup=[]
+        with self.repo.locked():
+            candidates=[r for r in self.list() if r['id']!=exclude and r['state'] in ('failed','complete','stopped')
+                        and not r.get('sources') and not r.get('running')]
+            for i,row in enumerate(candidates):
+                if i<keep and datetime.fromisoformat(row['updated'])>=cutoff:continue
+                directory=self.directory(row['id']);items=list(directory.iterdir())
+                if any(p.name not in ('job.json','gdu.yaml') or p.is_dir() or p.is_symlink() for p in items):continue
+                group={'day':row['updated'][:10],'state':row['state'],'profile':row.get('arguments',{}).get('name'),
+                       'error':re.sub(r'\d+','#',str(row.get('error') or ''))[:180]}
+                rollup.append(group)
+            if rollup:
+                path=self.repo.root/'job-rollup.json';summary=read_json(path,[])
+                from collections import Counter
+                counts=Counter({json.dumps(r['group'],sort_keys=True):r['count'] for r in summary})
+                counts.update(json.dumps(r,sort_keys=True) for r in rollup)
+                atomic_json(path,[{'group':json.loads(k),'count':n} for k,n in sorted(counts.items(),reverse=True)[:512]])
+                for i,row in enumerate(candidates):
+                    if i<keep and datetime.fromisoformat(row['updated'])>=cutoff:continue
+                    directory=self.directory(row['id']);items=list(directory.iterdir())
+                    if any(p.name not in ('job.json','gdu.yaml') or p.is_dir() or p.is_symlink() for p in items):continue
+                    for item in items:
+                        removed+=item.stat().st_size;safe_path(item,beneath=directory).unlink()
+                    directory.rmdir()
+        return {'removed_bytes':removed,'rolled_up':len(rollup)}
+
     def execute(self, ident, *, stop=None, notify=None):
         stop = stop or threading.Event()
         notify = notify or (lambda *args: None)
+        if getattr(self.repo,'production',False):self.prune_journals(exclude=ident)
         with self.repo.locked():
             value = self.get(ident)
             if value['state'] == 'complete':
+                present={r['id'] for r in self.repo.list()}
+                missing=set(value['snapshots'])-present
+                if missing:
+                    raise ValueError('Mốc đầy đủ đã được thu gọn; xem storage report-show '+str(min(missing))+'. Không quét lại tác vụ đã hoàn tất.')
                 return [self.repo.get(i) for i in value['snapshots']]
             if any(row['running'] for row in self.list()):
-                raise RuntimeError('Một tác vụ thử nghiệm đang chạy; dừng tác vụ đó trước')
+                from .platform_ops import ScanBusyError
+                raise ScanBusyError('Một lượt quét/nhập dữ liệu đang chạy; chờ hoàn tất hoặc dừng lượt đó trước.')
             self._recover_interrupted(ident)
             value.update(state='running', owner=owner(), error=None)
             self._save(value)
@@ -237,14 +274,23 @@ class Jobs:
             message='Đã lưu metadata và hoàn tất tác vụ'
             if value['operation']=='scan':
                 message=f"Đã lưu mốc #{results[0]['id']} · profile {results[0]['profile']}"
+                if getattr(self.repo,'history_policy',{}).get('enabled'):
+                    try:
+                        notify('progress',{'stage':'archive','percent':99,'message':'Đã lưu mốc; tạo báo cáo JSON và kiểm tra chính sách thu gọn'})
+                        from .history_retention import apply_retention
+                        apply_retention(self.repo,stop=stop,notify=notify)
+                    except Exception as exc:
+                        # The snapshot is already durable. A report/retention failure must
+                        # not turn a successful capture into an apparent failed scan.
+                        _LOG.warning('Đã lưu mốc; chưa thu gọn lịch sử: %s',exc)
+                        notify('info',{'message':f'Đã lưu mốc; chưa thu gọn lịch sử: {exc}'})
             timing=timeline.finish('complete',message=message)
             with self.repo.locked():
                 value.update(state='complete', snapshots=[r['id'] for r in results], owner=None,timing=timing)
                 value.pop('checkpoint_note', None)
                 self._save(value)
                 self._remove_outputs(value)
-            if value['operation']=='scan':
-                _LOG.info('[scan] %s: %s',ident[:8],message)
+            if value['operation']=='scan':_LOG.info('[scan] %s: %s',ident[:8],message)
             return results
         except BaseException as exc:
             if 'timeline' in locals():value['timing']=timeline.finish('cancelled' if isinstance(exc,(ProcessCancelled,KeyboardInterrupt)) else 'failed')
@@ -273,6 +319,17 @@ class Jobs:
             raise ValueError('Chế độ không đọc Chrome/Edge phải dùng Native; engine ngoài không bảo đảm loại trừ trước khi đọc')
         if engine == 'wiztree' and profile.get('mft', True) and not is_admin():
             raise ValueError('MFT cần Admin. Mở app để nhận UAC, hoặc dùng CLI trong terminal Admin')
+        if getattr(self.repo,'history_policy',{}).get('enabled'):
+            notify('progress',{'stage':'prepare_history','percent':0,'message':'Chuẩn bị báo cáo lịch sử và kiểm tra nhóm mốc cần giữ; chưa mở công cụ quét'})
+            from .history_retention import apply_retention
+            try:apply_retention(self.repo,stop=stop,notify=notify)
+            except ProcessCancelled:raise
+            except Exception as exc:
+                # Corrupt/unsupported old reports must preserve old snapshots,
+                # but need not prevent a new capture when its full quota fits.
+                _LOG.warning('Giữ mốc cũ; chưa thu gọn trước quét: %s',exc)
+                notify('info',{'message':f'Giữ mốc cũ; chưa thu gọn: {exc}. Kiểm tra ngân sách để quét mới.'})
+        history_budget=self.repo.history_preflight()
         directory = self.directory(job['id'])
         if not job.get('metadata'):
             volume_map = {Path(root).anchor.lower().rstrip('\\'): volume_identity(root) for root in policy.roots}
@@ -317,7 +374,14 @@ class Jobs:
             notify('info', {'message': 'Dùng lại export hoàn tất đã kiểm checksum; không quét lại'})
         else:
             try:
-                self.repo.check_space((self.repo.limits['source_mb'] + self.repo.limits['temp_mb']) * MIB)
+                recent=sorted(self.repo.list(),key=lambda row:row['id'],reverse=True)[:5]
+                measured=[r.get('source_audit',{}).get('source_bytes',0) for r in recent]
+                estimated=min(self.repo.limits['source_mb']*MIB,max(measured)*5//4+16*MIB) if any(measured) else self.repo.limits['source_mb']*MIB
+                temporary=estimated+self.repo.limits['temp_mb']*MIB+history_budget['estimated_snapshot_bytes']
+                self.repo.check_space(temporary)
+                notify('info',{'message':f'Ngân sách: export ≈ {estimated//MIB} MB + vùng tạm {self.repo.limits["temp_mb"]} MB '
+                    f'+ mốc mới ≈ {history_budget["estimated_snapshot_bytes"]//MIB} MB + dự phòng {self.repo.limits["reserve_mb"]} MB. '
+                    'Ước tính từ các lượt trước; tiếp tục kiểm tra dung lượng thực khi chạy.'})
             except LowSpaceError as exc:
                 held = self.checkpoints(exclude=job['id'])
                 size = sum(row['checkpoint_bytes'] for row in held)

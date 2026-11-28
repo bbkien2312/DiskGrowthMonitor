@@ -130,14 +130,16 @@ class Sessions:
         records=read_json(self.repo.root/'comparisons.json',[])
         scans={r['id']:r for r in self.repo.list()};rows=[]
         for record in records:
-            if record['newer'] not in scans or record['older'] is not None and record['older'] not in scans:continue
+            available=record['newer'] in scans and (record['older'] is None or record['older'] in scans)
             raw=record.get('overview')
             if raw is None:
+                if not available:continue  # Very old summaries did not preserve self-contained metadata.
                 # Pre-adapter summaries lack verified deltas. Keep them unknown
                 # until explicitly reopened; never rebuild a join on startup.
                 raw=dict(record,older=scans.get(record['older']),newer=scans[record['newer']],summary_incomplete=True)
             summary=summary_row(raw)
-            rows.append(dict(record,status='archived',summary=json.dumps(summary,ensure_ascii=False)))
+            rows.append(dict(record,status='archived' if available else 'summary-only',detail_available=available,
+                             summary=json.dumps(summary,ensure_ascii=False)))
         return rows
 
 

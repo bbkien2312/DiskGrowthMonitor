@@ -47,6 +47,7 @@ def defaults() -> dict:
             "source_archive_limit_mb":0,"source_archive_retention_days":90,
             "history_format":"jsonl","history_auto_migrate":True,"resume_limit_mb":512,
             "scan_backend":"columnar",
+            "history_policy":{"enabled":False,"recent":5,"days":30,"large_gb":10,"report_days":365,"report_mb":50},
             "engines": {"wiztree": r"C:\Program Files\WizTree\WizTree64.exe", "windirstat": "", "gdu": ""},
             "profiles": {"daily": {"roots": ["C:\\"], "excludes": [], "strict_browsers": False, "engine": "wiztree", "mft": True}},
             "schedules": [], "alerts": {"free_gb": 10, "growth_gb": 2},

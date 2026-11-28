@@ -197,6 +197,10 @@ class LowSpaceError(RuntimeError):
     """Insufficient physical space; distinct from a configured export quota."""
 
 
+class HistoryQuotaError(RuntimeError):
+    """History budget exhausted; never retry as if another worker were busy."""
+
+
 class Repository:
     def __init__(self, root=None, *, limits=None):
         if root is None:
@@ -297,6 +301,18 @@ class Repository:
             raise ValueError('Snapshot Parquet không khớp checksum: #' + str(scan['id']))
         return path
 
+    def history_preflight(self):
+        rows=self.list();used=sum(r['bytes'] for r in rows)
+        cap=self.limits['history_mb']*1024**2
+        recent=sorted(rows,key=lambda r:r['id'],reverse=True)[:5]
+        estimate=min(cap,max(65536,(max((r['bytes'] for r in recent),default=32*1024**2)*5+3)//4))
+        if used+estimate>cap:
+            raise HistoryQuotaError(f'Lịch sử đã dùng {used//(1024**2):,} / {self.limits["history_mb"]:,} MB; '
+                f'dự kiến mốc mới cần {(estimate+1024**2-1)//(1024**2):,} MB. '
+                'Chưa mở công cụ quét. Mở Lịch sử → Chính sách lưu để thu gọn hoặc tăng hạn mức.')
+        return {'used_bytes':used,'limit_bytes':cap,'estimated_snapshot_bytes':estimate,
+                'warning':used>=cap*.8}
+
     def publish(self, staged, metadata, summary):
         staged = safe_path(staged, beneath=self.work)
         if staged.suffix != '.parquet':
@@ -313,7 +329,9 @@ class Repository:
                     return {**existing, 'already_imported': True}
             used = sum(int(r['bytes']) for r in catalog['scans'])
             if used + size > self.limits['history_mb'] * 1024 * 1024:
-                raise RuntimeError('Đạt giới hạn lịch sử Parquet; chọn mốc để dọn hoặc tăng ngân sách, không tự xóa mốc cũ')
+                raise HistoryQuotaError(f'Lịch sử đã dùng {used//(1024*1024):,} / {self.limits["history_mb"]:,} MB; '
+                    f'mốc này cần thêm {(size+1024*1024-1)//(1024*1024):,} MB. '
+                    'Mở Lịch sử → Chính sách lưu để xem trước thu gọn hoặc tăng hạn mức; chưa xóa mốc cũ.')
             self.check_space(size)
             name = uuid.uuid4().hex + '.parquet'
             destination = safe_path(self.snapshots / name, beneath=self.snapshots)

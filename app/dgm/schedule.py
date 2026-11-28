@@ -9,7 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from dateutil.relativedelta import relativedelta
 from .config import ROOT, home, load, save, profile
-from .platform_ops import run, system_tool
+from .platform_ops import run, system_tool, ScanBusyError
 from .store import Store, now
 
 TASK = "DiskGrowthMonitor-Local"
@@ -207,7 +207,7 @@ def tick(stop=None):
             store.db.commit()
             store.close()
             results.append(result)
-        except RuntimeError:
+        except ScanBusyError:
             # Existing scan: leave next_run due so it retries after the active scan.
             store = Store()
             store.db.execute("UPDATE jobs SET result=? WHERE schedule_id=?", (json.dumps({"status": "deferred"}), spec["id"]))
@@ -215,7 +215,7 @@ def tick(stop=None):
             continue
         except Exception as exc:
             import logging
-            logging.getLogger("dgm").exception("Scheduled job %s failed: %s", spec["id"], exc)
+            logging.getLogger("dgm").warning("Scheduled job %s failed; next scheduled run: %s", spec["id"], exc)
             store = Store()
             store.db.execute("UPDATE jobs SET next_run=?,result=? WHERE schedule_id=?", (next_time(spec).isoformat(), json.dumps({"status": "failed", "error": str(exc)}), spec["id"]))
             store.db.commit(); store.close()

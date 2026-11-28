@@ -386,6 +386,10 @@ class ColumnarHistory(HistoryPanel):
         self.layout().insertLayout(2,row)
         self.refresh_migration()
 
+        from .retention_ui import RetentionPanel
+        self.retention_panel=RetentionPanel(owner)
+        self.tabs.addTab(self.retention_panel,'Chính sách lưu / JSON')
+
     def render_pair_summary(self,summary):
         mode=summary.get('history_measure','allocated')
         value=summary.get('observed_disk_delta' if mode=='allocated' else 'observed_delta')
@@ -395,6 +399,7 @@ class ColumnarHistory(HistoryPanel):
             ('Chi tiết dùng thuật toán cũ; sẽ tính lại khi mở, giữ nguyên snapshot.' if summary.get('needs_recompare') else 'Đã kiểm tra hiệu tổng bằng đóng góp file.'))
 
     def selection_details(self):
+        if self.tabs.currentIndex()>1:return
         super().selection_details()
         if self.tabs.currentIndex()!=1:return
         index=self.pairs.currentRow()
@@ -412,6 +417,21 @@ class ColumnarHistory(HistoryPanel):
         lines.append('Hiệu tổng ghi nhận không tự khẳng định mọi đường dẫn vắng là đã xóa. Không gán phần còn lại cho file nhỏ.')
         if s.get('needs_recompare'):lines.append('Chi tiết cũ sẽ tính lại bằng thuật toán mới khi mở, không sửa snapshot.')
         self.details.setPlainText('\n'.join(lines))
+
+    def open_selected(self):
+        if self.tabs.currentIndex()>1:
+            self.retention_panel.open_report();return
+        if self.tabs.currentIndex()==1 and 0<=self.pairs.currentRow()<len(self.pair_rows):
+            record=self.pair_rows[self.pairs.currentRow()]
+            if record.get('detail_available') is False:
+                from .retention_ui import report_dialog
+                summary=json.loads(record['summary'])
+                report_dialog(self,{'older':summary.get('older'),'newer':summary['newer'],'summary':summary,
+                    'highlights':record.get('highlights',{}),
+                    'assessment':'Báo cáo đã lưu','note':'Parquet đã thu gọn; chỉ xem kết quả đã lưu, không tải thêm danh sách file.',
+                    'windows_delta':next((r['used_delta'] for r in summary.get('disk_changes',[]) if r.get('valid')),None)}).exec()
+                return
+        super().open_selected()
 
     def refresh_migration(self):
         plan=core.legacy_plan(repo=self.owner.repo);self.migration_plan=plan
@@ -708,12 +728,13 @@ class MainWindow(FeatureWindow):
         super().make_system()
         self.db_limit.setValue(self.repo.limits['history_mb'])
         for field in (self.retention,self.max_snapshots,self.source_limit,self.source_days):
-            field.setEnabled(False);field.setToolTip('Chính sách cũ không áp dụng cho Parquet. Chọn mốc tại Lịch sử khi cần dọn.')
+            field.setEnabled(False);field.setToolTip('Thiết lập cũ không áp dụng. Mở Lịch sử → Chính sách lưu / JSON để cấu hình Parquet.')
         self.storage_panel.compact_button.setText('Đóng phiên RAM / dọn tạm')
         self.storage_panel.migrate_button.setText('SQLite cũ → JSONL (nguồn cũ)')
         self.storage_panel.clear_index_button.setText('Dọn tạm Parquet, giữ mốc')
         self.storage_panel.note.setText('Parquet lưu metadata; DuckDB so sánh trong RAM và dọn spill khi đóng phiên. '
-            'Không tự xóa mốc. Lịch sử JSONL cũ được nhập một lần theo yêu cầu tại Lịch sử.')
+            'Thu gọn chỉ khi bật Lịch sử → Chính sách lưu / JSON. Mốc cũ có báo cáo nhỏ trước khi bỏ Parquet. '
+            'Hạn mức lịch sử khác với chỗ trống dự phòng và RAM.')
 
     def save_limits(self):
         cfg=load();limits={**cfg.get('columnar_limits',{}),'history_mb':self.db_limit.value()}

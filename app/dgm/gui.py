@@ -61,8 +61,9 @@ class Worker(QThread):
                 return
             import logging
             from .columnar_checkpoints import ExportLimitError
-            from .columnar_store import LowSpaceError
-            if isinstance(exc,(ExportLimitError,LowSpaceError)):
+            from .columnar_store import LowSpaceError,HistoryQuotaError
+            from .platform_ops import ScanBusyError
+            if isinstance(exc,(ExportLimitError,LowSpaceError,HistoryQuotaError,ScanBusyError)):
                 logging.getLogger("dgm").warning("%s",exc)
                 self.error.emit(str(exc))
                 return

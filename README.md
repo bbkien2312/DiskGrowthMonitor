@@ -1,5 +1,22 @@
 # Disk Growth Monitor
 
+## 2.5.0 — Lưu mốc theo biến động, báo cáo JSON độc lập
+
+Vào **Lịch sử → Chính sách lưu / JSON** để xem trước, bật và áp dụng. Bản nâng cấp không tự bật xóa mốc. Giá trị mặc định: giữ 5 mốc mới nhất trong 30 ngày, cộng mốc trước/sau và đỉnh/đáy tiêu biểu của ngày biến động vượt 10 GB. Báo cáo nén giữ 365 ngày, ngân sách riêng 50 MB. Chỉ thu gọn sau khi ghi và kiểm chứng báo cáo; mốc đang được đọc và checkpoint được giữ an toàn.
+
+**Báo cáo JSON không phải snapshot phục hồi:** còn xem tổng, trạng thái và top thư mục, nhưng không tải thêm mọi file hoặc tính lại chi tiết tùy ý khi Parquet đã bỏ. Các engine vẫn dùng Parquet + DuckDB; không trở lại JSONL làm dữ liệu chính. Khi khoảng cách hai lượt hơn một ngày, báo cáo ghi khoảng cách thật, không khẳng định mọi thay đổi diễn ra trong một ngày.
+
+Ngân sách Parquet mặc định 2 GB là trần lưu trữ, không cấp phát sẵn. Kiểm tra ngân sách trước công cụ quét; lịch chạy chỉ hoãn do lượt đang hoạt động, không lặp lỗi lưu trữ mỗi 5 phút. Nhật ký tác vụ cũ được gộp khi không giữ nguồn tiếp tục, log mới có ngân sách xoay vòng tổng khoảng 30 MB.
+
+```powershell
+.\launch-cli.cmd storage retention-policy
+.\launch-cli.cmd storage retention-preview
+.\launch-cli.cmd storage retention-policy --enable --recent 5 --days 30 --large-gb 10 --history-mb 2048
+.\launch-cli.cmd storage retention-apply
+.\launch-cli.cmd storage reports
+.\launch-cli.cmd storage report-show 38
+```
+
 ## 2.4.1 — Bảng chi tiết và duyệt dọn dẹp
 
 - **Chuyển ứng dụng:** nhấp đúp để mở thư mục đã tìm thấy; chuột phải để mở thư mục cha, hiện mục trong Explorer, xem thuộc tính hoặc sao chép đường dẫn nguồn/đích. Menu này không đổi tên hay xóa file.

@@ -13,7 +13,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from .config import Policy, home, load, normalize, scope_hash
-from .platform_ops import run, is_admin, ProcessCancelled as Cancelled
+from .platform_ops import run, is_admin, ProcessCancelled as Cancelled, ScanBusyError
 from .store import Store
 from .task_journal import tracked,CURRENT
 
@@ -40,7 +40,7 @@ class ScanLock:
                 if live and isinstance(lock, dict):
                     live = abs(psutil.Process(pid).create_time() - lock["created"]) < 0.01
                 if live:
-                    raise RuntimeError(f"Một tác vụ đang chạy (PID {pid})")
+                    raise ScanBusyError(f"Một tác vụ đang chạy (PID {pid})")
             except (ValueError, FileNotFoundError, psutil.NoSuchProcess):
                 pass
             self.path.unlink(missing_ok=True)

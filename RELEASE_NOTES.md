@@ -1,3 +1,10 @@
+# Disk Growth Monitor 2.5.0 — Parquet + DuckDB — 28/11/2026
+
+- Báo cáo JSON độc lập và chính sách lưu 5 mốc / 30 ngày / biến động trên 10 GB có duyệt.
+- Kiểm chứng báo cáo trước khi bỏ Parquet; bản nâng cấp không tự bật thu gọn lịch sử.
+- Kiểm tra hạn mức trước quét, phân biệt chỗ trống với ngân sách lịch sử; mặc định Parquet 2 GB.
+- Lịch không thử lại lỗi hạn mức mỗi 5 phút; gộp bản ghi tác vụ cũ và giới hạn log.
+
 # Disk Growth Monitor 2.4.1 — Parquet + DuckDB — 14/11/2026
 
 - Sửa mở vị trí trong Explorer; tab Chuyển ứng dụng hỗ trợ nhấp đúp và menu chuột phải.

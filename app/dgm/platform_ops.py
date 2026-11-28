@@ -23,6 +23,10 @@ class ProcessCancelled(Exception):
     """A cooperative cancellation, not an engine failure."""
 
 
+class ScanBusyError(RuntimeError):
+    """Only an actually active scan may be retried on the next scheduler tick."""
+
+
 def run(argv, timeout=None, stop=None, *, maintenance=False):
     logging.getLogger("dgm").debug("EXEC cwd=%s argv=%s", Path.cwd(), json.dumps([str(x) for x in argv], ensure_ascii=False))
     startup = None

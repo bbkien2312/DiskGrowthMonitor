@@ -32,10 +32,12 @@ def repository():
     if not (target / 'catalog.json').exists() and (approved / 'catalog.json').exists():
         target = approved
     cfg=load()
-    limits={'reserve_mb':cfg.get('storage_reserve_mb',1024),'source_mb':cfg.get('resume_limit_mb',512),
+    limits={'reserve_mb':cfg.get('storage_reserve_mb',1024),'source_mb':cfg.get('resume_limit_mb',512),'history_mb':2048,
             **(cfg.get('columnar_limits') or {})}
     repo = Repository(target, limits=limits)
     repo.production = True
+    from .history_retention import policy
+    repo.history_policy=policy(cfg.get('history_policy'))
     return repo
 
 
@@ -102,7 +104,8 @@ def remember_comparison(repo, query):
         'created':utc_now(),'rows':summary['rows'],'counts':summary['counts'],
         'common_old':summary['common_old'],'common_new':summary['common_new'],
         'private_old':summary['private_old'],'private_new':summary['private_new'],
-        'seconds':summary['seconds'],'backend':'parquet','overview':summary}
+        'seconds':summary['seconds'],'backend':'parquet','overview':summary,
+        'highlights':query.folder_highlights(measure='auto')}
     with repo.locked():
         path=repo.root/'comparisons.json'
         rows=read_json(path,[])
@@ -113,9 +116,8 @@ def remember_comparison(repo, query):
 
 
 def comparison_history():
-    repo=repository();ids={row['id'] for row in repo.list()}
-    return [row for row in read_json(repo.root/'comparisons.json',[])
-            if row['newer'] in ids and (row['older'] is None or row['older'] in ids)]
+    repo=repository()
+    return read_json(repo.root/'comparisons.json',[])
 
 
 def delete_comparison(ident):

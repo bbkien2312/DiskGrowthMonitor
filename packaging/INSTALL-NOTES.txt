@@ -1,4 +1,4 @@
-Disk Growth Monitor 2.4.1 - Parquet + DuckDB - Windows x64
+Disk Growth Monitor 2.5.0 - Parquet + DuckDB - Windows x64
 
 Private Python/Qt runtime is bundled under .venv.
 New snapshots use checksummed ZSTD Parquet metadata; file contents are never backed up.
@@ -56,6 +56,14 @@ deleted file sizes, measured changes in free space, and skipped items.
 Folder inspection is opt-in, read-only, bounded, and never defaults to a drive.
 
 Upgrades preserve data and logs. Close the application before upgrading.
+2.5 retention is opt-in under History / Retention policy and JSON reports.
+Default settings keep 5 recent full snapshots plus representative changes over
+10 GB, within 30 days. Independent compressed JSON reports retain summaries and
+top folders for 365 days, with a separate 50 MB cap. Reports cannot restore the
+complete per-file history. Enabling retention authorizes retiring full Parquet
+snapshots only after reports have been written and verified; active readers are
+protected. Existing history is never deleted just by opening the upgraded app.
+The default production Parquet budget is 2048 MB, not a reserved allocation.
 For app-assisted updates, the app downloads the official Release, checks SHA-256,
 backs up config/history and temporarily disables/stops only its own runner.
 The runner registration is retained and its original state is restored afterward.

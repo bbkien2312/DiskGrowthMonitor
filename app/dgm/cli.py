@@ -29,6 +29,62 @@ from .columnar_cli import app as columnar_app
 app.add_typer(columnar_app, name='fast')
 
 
+@storage_app.command('retention-policy')
+def retention_policy(enabled:Optional[bool]=typer.Option(None,'--enable/--disable'),
+                     recent:Optional[int]=None,days:Optional[int]=None,large_gb:Optional[int]=None,
+                     report_days:Optional[int]=None,report_mb:Optional[int]=None,history_mb:Optional[int]=None):
+    from .config import load,save
+    from .history_retention import policy
+    cfg=load();values=policy(cfg.get('history_policy'))
+    changes={k:v for k,v in dict(enabled=enabled,recent=recent,days=days,large_gb=large_gb,
+                                  report_days=report_days,report_mb=report_mb).items() if v is not None}
+    if changes or history_mb is not None:
+        values=policy({**values,**changes});cfg['history_policy']=values
+        if history_mb is not None:
+            if not 50<=history_mb<=50000:raise typer.BadParameter('Ngân sách Parquet: 50–50000 MB')
+            cfg['columnar_limits']={**cfg.get('columnar_limits',{}),'history_mb':history_mb}
+        save(cfg)
+    output({'policy':values,'history_mb':cfg.get('columnar_limits',{}).get('history_mb',2048),
+            'note':'Bật chính sách cho phép lưu JSON rồi bỏ Parquet ngoài nhóm giữ. Chưa chạy thu gọn trong lệnh này.'})
+
+
+@storage_app.command('retention-preview')
+def retention_preview():
+    from .history_retention import ensure_reports,retention_plan
+    repo=core.repository();ensure_reports(repo,notify=admin_progress);output(retention_plan(repo))
+
+
+@storage_app.command('retention-apply')
+def retention_apply(yes:bool=typer.Option(False,'--yes')):
+    from .history_retention import ensure_reports,retention_plan,apply_retention
+    repo=core.repository()
+    if not repo.history_policy['enabled']:raise typer.BadParameter('Bật storage retention-policy --enable trước khi thu gọn.')
+    ensure_reports(repo,notify=admin_progress);plan=retention_plan(repo);output(plan)
+    if yes or typer.confirm('Đã xem kế hoạch? Bỏ Parquet ngoài chính sách sau khi lưu JSON, không thể phục hồi danh sách file đầy đủ?'):
+        output(apply_retention(repo,notify=admin_progress,expected=plan))
+
+
+@storage_app.command('reports')
+def reports_list():
+    from .history_retention import listing
+    output(listing(core.repository()))
+
+
+@storage_app.command('report-show')
+def report_show(scan_id:int):
+    from .history_retention import listing,read_report
+    repo=core.repository();record=next((r for r in listing(repo) if r['newer']==scan_id),None)
+    if record is None:raise typer.BadParameter('Không có báo cáo cho mốc này.')
+    output(read_report(repo,record))
+
+
+@storage_app.command('report-delete')
+def report_delete(scan_id:int,yes:bool=typer.Option(False,'--yes')):
+    from .history_retention import delete_reports
+    if yes or typer.confirm('Xóa báo cáo JSON? Không thể tạo lại nếu snapshot đã thu gọn.'):
+        output(delete_reports(core.repository(),[scan_id]))
+
+
 @tasks_app.command('list')
 def tasks_list(all:bool=False):
     if core.enabled():
